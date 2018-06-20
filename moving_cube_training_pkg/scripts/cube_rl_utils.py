@@ -7,8 +7,9 @@ import copy
 import numpy
 from std_msgs.msg import Float64
 from sensor_msgs.msg import JointState
-from nav_msgs.msgs import Odometry
-
+from nav_msgs.msg import Odometry
+from geometry_msgs.msg import Point
+from tf.transformations import euler_from_quaternion
 
 class CubeRLUtils(object):
 
@@ -23,7 +24,7 @@ class CubeRLUtils(object):
         
         self.check_publishers_connection()
 
-
+        
     
     def check_all_sensors_ready(self):
         self.disk_joints_data = None
@@ -43,7 +44,7 @@ class CubeRLUtils(object):
 
             except:
                 rospy.logerr("Current /moving_cube/odom not ready yet, retrying for getting odom")
-        rospy.logdebug("ALL SYSTEMS READY")
+        rospy.logdebug("ALL SENSORS READY")
         
     def check_publishers_connection(self):
         """
@@ -70,25 +71,57 @@ class CubeRLUtils(object):
 
     
     # Reinforcement Learning Utility Code
-    
-    
-    def observation_checks(self):
-        done = False
-        # State defined by the speed of the disk and position in the world plane
-        self.get_distance_from_point(pstart, p_end)
-        state = [round(self.joints.velocity[0],1), round(self.odom.pose.pose.position.x,1), round(self.odom.pose.pose.position.y,1)]
-        # TODO: Create Correct Observation
+    def move_joints(self, roll_speed):
+        
+        joint_speed_value = Float64()
+        joint_speed_value.data = roll_speed
+        rospy.logdebug("Single Disk Roll Velocity>>"+str(joint_speed_value))
+        self._roll_vel_pub.publish(joint_speed_value)
+        
+    def get_cube_state(self):
+        
+        # We convert from quaternions to euler
+        orientation_list = [self.odom.pose.pose.orientation.x,
+                            self.odom.pose.pose.orientation.y,
+                            self.odom.pose.pose.orientation.z,
+                            self.odom.pose.pose.orientation.w]
+                            
+        roll, pitch, yaw = euler_from_quaternion(orientation_list)
+        
+        # We get the distance from the origin
+        start_position = Point()
+        start_position.x = 0.0
+        start_position.y = 0.0
+        start_position.z = 0.0
+        
+        distance = self.get_distance_from_point(start_position,
+                                                self.odom.pose.pose.position)
+        
+        cube_state = [
+                        round(self.joints.velocity[0],1),
+                        round(distance,1),
+                        round(roll,1),
+                        round(pitch,1),
+                        round(yaw,1)
+                    ]
+        
+        return cube_state
 
-        if (self.min_base_position >= state[0] or state[0] >= self.max_base_position): #check if the base is still within the ranges of (-2, 2)
-            rospy.logerr("Base Ouside Limits==>min="+str(self.min_base_position)+",pos="+str(state[0])+",max="+str(self.max_base_position))
+    
+    def observation_checks(self, cube_state):
+        
+        
+        # MAximum distance to travel permited in meters from origin
+        max_distance=2.0
+        
+        if (state[1] > max_distance): 
+            rospy.logerr("Cube Too Far==>"+str(state[1]))
             done = True
-        if (self.min_pole_angle >= state[2] or state[2] >= self.max_pole_angle): #check if pole has toppled over
-            rospy.logerr(
-                "Pole Angle Ouside Limits==>min=" + str(self.min_pole_angle) + ",pos=" + str(state[2]) + ",max=" + str(
-                    self.max_pole_angle))
-            done = True
-
-        return state, done
+        else:
+            rospy.logwarn("Cube NOT Too Far==>"+str(state[1]))
+            done = False
+        
+        return done
 
     def get_distance_from_point(self, pstart, p_end):
         """
@@ -104,62 +137,44 @@ class CubeRLUtils(object):
         return distance
 
     def get_reward_for_observations(self, state):
-        """
-        Gives more points for staying upright, gets data from given observations to avoid
-        having different data than other previous functions
-        :return:reward
-        """
 
-        pole_angle = state[2]
-        pole_vel = state[3]
+        # We reward it for lower speeds and distance traveled
+        
+        speed = state[0]
+        distance = state[1]
 
-        rospy.logwarn("pole_angle for reward==>" + str(pole_angle))
-        delta = 0.7 - abs(pole_angle)
-        reward_pole_angle = math.exp(delta*10)
+        # Positive Reinforcement
+        reward_distance = distance * 10.0
+        # Negative Reinforcement
+        reward_for_efective_movement = -1 * speed 
+        
+        reward = reward_distance + reward_for_efective_movement
 
-        # If we are moving to the left and the pole is falling left is Bad
-        rospy.logwarn("pole_vel==>" + str(pole_vel))
-        pole_vel_sign = numpy.sign(pole_vel)
-        pole_angle_sign = numpy.sign(pole_angle)
-        rospy.logwarn("pole_vel sign==>" + str(pole_vel_sign))
-        rospy.logwarn("pole_angle sign==>" + str(pole_angle_sign))
-
-        # We want inverted signs for the speeds. We multiply by -1 to make minus positive.
-        # global_sign + = GOOD, global_sign - = BAD
-        base_reward = 500
-        if pole_vel != 0:
-            global_sign = pole_angle_sign * pole_vel_sign * -1
-            reward_for_efective_movement = base_reward * global_sign
-        else:
-            # Is a particular case. If it doesnt move then its good also
-            reward_for_efective_movement = base_reward
-
-        reward = reward_pole_angle + reward_for_efective_movement
-
-        rospy.logwarn("reward==>" + str(reward)+"= r_pole_angle="+str(reward_pole_angle)+",r_movement= "+str(reward_for_efective_movement))
+        rospy.loginfo("Reward_distance="+str(reward_distance))
+        rospy.loginfo("Reward_for_efective_movement= "+str(reward_for_efective_movement))
+        
         return reward
 
 
-    
-
-    
-
-
-    def move_joints(self, joints_array):
-        i = 0
-        for joint_value in joints_array:
-            joint_value = Float64()
-            joint_value.data = joints_array[0]
-            rospy.logdebug("Single Disk Joints Velocity>>"+str(joint_value))
-            self.publishers_array[i].publish(joint_value)
-            i += 0
 
 def cube_rl_systems_test():
     rospy.init_node('cube_rl_systems_test_node', anonymous=True, log_level=rospy.INFO)
     cube_rl_utils_object = CubeRLUtils()
     
-    cube_rl_utils_object
-           
+    cube_rl_utils_object.move_joints(roll_speed=80.0)
+    time.sleep(2)
+    cube_rl_utils_object.move_joints(roll_speed=-80.0)
+    time.sleep(2)
+    
+    cube_state = cube_rl_utils_object.get_cube_state()
+    done = cube_rl_utils_object.observation_checks
+    reward = cube_rl_utils_object.get_reward_for_observations
+    
+    rospy.loginfo("Done==>"+str(done))
+    rospy.loginfo("Reward==>"+str(reward))
+    
 
 if __name__ == "__main__":
+    cube_rl_systems_test()
+
     
