@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-
+import time
 import rospy
 import math
 import copy
@@ -23,7 +23,6 @@ class CubeRLUtils(object):
         self._roll_vel_pub = rospy.Publisher('/moving_cube/inertia_wheel_roll_joint_velocity_controller/command', Float64, queue_size=1)
         
         self.check_publishers_connection()
-
         
     
     def check_all_sensors_ready(self):
@@ -31,7 +30,7 @@ class CubeRLUtils(object):
         while self.disk_joints_data is None and not rospy.is_shutdown():
             try:
                 self.disk_joints_data = rospy.wait_for_message("/moving_cube/joint_states", JointState, timeout=1.0)
-                rospy.logdebug("Current moving_cube/joint_states READY=>"+str(self.disk_joints_data))
+                rospy.loginfo("Current moving_cube/joint_states READY=>"+str(self.disk_joints_data))
 
             except:
                 rospy.logerr("Current moving_cube/joint_states not ready yet, retrying for getting joint_states")
@@ -40,11 +39,11 @@ class CubeRLUtils(object):
         while self.disk_joints_data is None and not rospy.is_shutdown():
             try:
                 self.cube_odom_data = rospy.wait_for_message("/moving_cube/odom", Odometry, timeout=1.0)
-                rospy.logdebug("Current /moving_cube/odom READY=>" + str(self.cube_odom_data))
+                rospy.loginfo("Current /moving_cube/odom READY=>" + str(self.cube_odom_data))
 
             except:
                 rospy.logerr("Current /moving_cube/odom not ready yet, retrying for getting odom")
-        rospy.logdebug("ALL SENSORS READY")
+        rospy.loginfo("ALL SENSORS READY")
         
     def check_publishers_connection(self):
         """
@@ -53,15 +52,15 @@ class CubeRLUtils(object):
         """
         rate = rospy.Rate(10)  # 10hz
         while (self._roll_vel_pub.get_num_connections() == 0 and not rospy.is_shutdown()):
-            rospy.logdebug("No susbribers to _roll_vel_pub yet so we wait and try again")
+            rospy.loginfo("No susbribers to _roll_vel_pub yet so we wait and try again")
             try:
                 rate.sleep()
             except rospy.ROSInterruptException:
                 # This is to avoid error when world is rested, time when backwards.
                 pass
-        rospy.logdebug("_base_pub Publisher Connected")
+        rospy.loginfo("_base_pub Publisher Connected")
 
-        rospy.logdebug("All Publishers READY")
+        rospy.loginfo("All Publishers READY")
         
     def joints_callback(self, data):
         self.joints = data
@@ -75,7 +74,7 @@ class CubeRLUtils(object):
         
         joint_speed_value = Float64()
         joint_speed_value.data = roll_speed
-        rospy.logdebug("Single Disk Roll Velocity>>"+str(joint_speed_value))
+        rospy.loginfo("Single Disk Roll Velocity>>"+str(joint_speed_value))
         self._roll_vel_pub.publish(joint_speed_value)
         
     def get_cube_state(self):
@@ -114,11 +113,11 @@ class CubeRLUtils(object):
         # MAximum distance to travel permited in meters from origin
         max_distance=2.0
         
-        if (state[1] > max_distance): 
-            rospy.logerr("Cube Too Far==>"+str(state[1]))
+        if (cube_state[1] > max_distance): 
+            rospy.logerr("Cube Too Far==>"+str(cube_state[1]))
             done = True
         else:
-            rospy.logwarn("Cube NOT Too Far==>"+str(state[1]))
+            rospy.loginfo("Cube NOT Too Far==>"+str(cube_state[1]))
             done = False
         
         return done
@@ -145,8 +144,8 @@ class CubeRLUtils(object):
 
         # Positive Reinforcement
         reward_distance = distance * 10.0
-        # Negative Reinforcement
-        reward_for_efective_movement = -1 * speed 
+        # Negative Reinforcement for magnitude of speed
+        reward_for_efective_movement = -1 * abs(speed) 
         
         reward = reward_distance + reward_for_efective_movement
 
@@ -158,17 +157,23 @@ class CubeRLUtils(object):
 
 
 def cube_rl_systems_test():
+    
     rospy.init_node('cube_rl_systems_test_node', anonymous=True, log_level=rospy.INFO)
     cube_rl_utils_object = CubeRLUtils()
     
+    rospy.loginfo("Moving to Speed==>80")
     cube_rl_utils_object.move_joints(roll_speed=80.0)
     time.sleep(2)
+    rospy.loginfo("Moving to Speed==>-80")
     cube_rl_utils_object.move_joints(roll_speed=-80.0)
+    time.sleep(2)
+    rospy.loginfo("Moving to Speed==>0.0")
+    cube_rl_utils_object.move_joints(roll_speed=0.0)
     time.sleep(2)
     
     cube_state = cube_rl_utils_object.get_cube_state()
-    done = cube_rl_utils_object.observation_checks
-    reward = cube_rl_utils_object.get_reward_for_observations
+    done = cube_rl_utils_object.observation_checks(cube_state)
+    reward = cube_rl_utils_object.get_reward_for_observations(cube_state)
     
     rospy.loginfo("Done==>"+str(done))
     rospy.loginfo("Reward==>"+str(reward))
